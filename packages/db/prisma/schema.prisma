@@ -1,0 +1,606 @@
+// GroceryOS — Prisma schema
+// Multi-tenant by `storeId` on every tenant-owned table.
+// Tenant isolation is enforced at the DB layer via Row-Level Security
+// (see prisma/migrations/0001_rls/migration.sql).
+
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["postgresqlExtensions"]
+}
+
+datasource db {
+  provider          = "postgresql"
+  url               = env("DATABASE_URL")
+  directUrl         = env("DIRECT_DATABASE_URL")
+  extensions        = [pgcrypto, postgis, pg_trgm]
+}
+
+// ---------------------------------------------------------------------------
+// PLATFORM-LEVEL (not tenant-scoped)
+// ---------------------------------------------------------------------------
+
+enum StoreStatus {
+  trial
+  active
+  suspended
+  cancelled
+}
+
+enum StorePlan {
+  starter
+  growth
+  scale
+}
+
+model Store {
+  id                String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  slug              String        @unique
+  name              String
+  plan              StorePlan     @default(starter)
+  status            StoreStatus   @default(trial)
+  stripeAccountId   String?       @map("stripe_account_id")
+  brandingJson      Json          @default("{}") @map("branding_json")
+  settingsJson      Json          @default("{}") @map("settings_json")
+  timezone          String        @default("America/New_York")
+  currency          String        @default("USD")
+  createdAt         DateTime      @default(now()) @map("created_at")
+  updatedAt         DateTime      @updatedAt @map("updated_at")
+
+  domains           StoreDomain[]
+  modules           StoreModule[]
+  memberships       StoreMembership[]
+  categories        Category[]
+  products          Product[]
+  inventoryLevels   InventoryLevel[]
+  customers         Customer[]
+  orders            Order[]
+  deliveryZones     DeliveryZone[]
+  deliverySlots     DeliverySlot[]
+  drivers           Driver[]
+  posConnections    PosConnection[]
+  storefrontBlocks  StorefrontBlock[]
+  auditEvents       AuditEvent[]
+
+  @@map("stores")
+}
+
+model StoreDomain {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  storeId   String   @map("store_id") @db.Uuid
+  domain    String   @unique
+  isPrimary Boolean  @default(false) @map("is_primary")
+  sslStatus String   @default("pending") @map("ssl_status")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  store     Store    @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  @@index([storeId])
+  @@map("store_domains")
+}
+
+model StoreModule {
+  storeId    String   @map("store_id") @db.Uuid
+  moduleKey  String   @map("module_key")
+  enabled    Boolean  @default(false)
+  configJson Json     @default("{}") @map("config_json")
+  enabledAt  DateTime? @map("enabled_at")
+
+  store      Store    @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  @@id([storeId, moduleKey])
+  @@map("store_modules")
+}
+
+// ---------------------------------------------------------------------------
+// AUTH — Users are platform-level. Store membership joins them to a store.
+// ---------------------------------------------------------------------------
+
+model User {
+  id              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  email           String   @unique
+  passwordHash    String?  @map("password_hash")
+  emailVerifiedAt DateTime? @map("email_verified_at")
+  name            String?
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  memberships     StoreMembership[]
+  customers       Customer[]
+  drivers         Driver[]
+
+  @@map("users")
+}
+
+enum StoreRole {
+  owner
+  manager
+  picker
+  marketing
+}
+
+model StoreMembership {
+  userId    String    @map("user_id") @db.Uuid
+  storeId   String    @map("store_id") @db.Uuid
+  role      StoreRole
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  store     Store     @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  @@id([userId, storeId])
+  @@index([storeId])
+  @@map("store_memberships")
+}
+
+// ---------------------------------------------------------------------------
+// CATALOG (tenant-scoped)
+// ---------------------------------------------------------------------------
+
+model Category {
+  id        String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  storeId   String     @map("store_id") @db.Uuid
+  parentId  String?    @map("parent_id") @db.Uuid
+  slug      String
+  name      String
+  imageUrl  String?    @map("image_url")
+  position  Int        @default(0)
+  createdAt DateTime   @default(now()) @map("created_at")
+
+  store     Store      @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  parent    Category?  @relation("CategoryTree", fields: [parentId], references: [id], onDelete: SetNull)
+  children  Category[] @relation("CategoryTree")
+  products  Product[]
+
+  @@unique([storeId, slug])
+  @@index([storeId, parentId])
+  @@map("categories")
+}
+
+enum UnitOfMeasure {
+  each
+  lb
+  oz
+  kg
+  g
+  pack
+}
+
+enum ProductStatus {
+  draft
+  active
+  archived
+}
+
+model Product {
+  id              String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  storeId         String           @map("store_id") @db.Uuid
+  categoryId      String?          @map("category_id") @db.Uuid
+  sku             String
+  posExternalId   String?          @map("pos_external_id")
+  name            String
+  slug            String
+  description     String?
+  brand           String?
+  unitOfMeasure   UnitOfMeasure    @default(each) @map("unit_of_measure")
+  imageUrls       String[]         @default([]) @map("image_urls")
+  tags            String[]         @default([])
+  allergens       String[]         @default([])
+  status          ProductStatus    @default(active)
+  createdAt       DateTime         @default(now()) @map("created_at")
+  updatedAt       DateTime         @updatedAt @map("updated_at")
+
+  store           Store            @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  category        Category?        @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  variants        ProductVariant[]
+
+  @@unique([storeId, slug])
+  @@unique([storeId, sku])
+  @@index([storeId, status])
+  @@index([storeId, categoryId])
+  @@map("products")
+}
+
+model ProductVariant {
+  id                  String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  productId           String           @map("product_id") @db.Uuid
+  storeId             String           @map("store_id") @db.Uuid
+  name                String
+  sku                 String
+  priceCents          Int              @map("price_cents")
+  compareAtPriceCents Int?             @map("compare_at_price_cents")
+  weightGrams         Int?             @map("weight_grams")
+  isDefault           Boolean          @default(false) @map("is_default")
+  createdAt           DateTime         @default(now()) @map("created_at")
+
+  product             Product          @relation(fields: [productId], references: [id], onDelete: Cascade)
+  inventoryLevels     InventoryLevel[]
+  cartItems           CartItem[]
+  orderItems          OrderItem[]      @relation("OrderItemVariant")
+  substitutedFor      OrderItem[]      @relation("OrderItemSubVariant")
+
+  @@unique([storeId, sku])
+  @@index([productId])
+  @@map("product_variants")
+}
+
+model InventoryLevel {
+  id                String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  storeId           String         @map("store_id") @db.Uuid
+  variantId         String         @map("variant_id") @db.Uuid
+  locationId        String         @default("main") @map("location_id")
+  quantityOnHand    Int            @default(0) @map("quantity_on_hand")
+  quantityReserved  Int            @default(0) @map("quantity_reserved")
+  lowStockThreshold Int            @default(5) @map("low_stock_threshold")
+  updatedAt         DateTime       @updatedAt @map("updated_at")
+
+  store             Store          @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  variant           ProductVariant @relation(fields: [variantId], references: [id], onDelete: Cascade)
+
+  @@unique([variantId, locationId])
+  @@index([storeId])
+  @@map("inventory_levels")
+}
+
+model InventoryAdjustment {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  storeId   String   @map("store_id") @db.Uuid
+  variantId String   @map("variant_id") @db.Uuid
+  delta     Int
+  reason    String   // received, sold, shrink, transfer, manual, pos_sync
+  source    String   // user, pos, system
+  userId    String?  @map("user_id") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([storeId, variantId])
+  @@map("inventory_adjustments")
+}
+
+// ---------------------------------------------------------------------------
+// CUSTOMERS & CART
+// ---------------------------------------------------------------------------
+
+model Customer {
+  id                String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  storeId           String    @map("store_id") @db.Uuid
+  userId            String?   @map("user_id") @db.Uuid
+  email             String
+  phone             String?
+  firstName         String?   @map("first_name")
+  lastName          String?   @map("last_name")
+  defaultAddressId  String?   @map("default_address_id") @db.Uuid
+  preferencesJson   Json      @default("{}") @map("preferences_json")
+  createdAt         DateTime  @default(now()) @map("created_at")
+  updatedAt         DateTime  @updatedAt @map("updated_at")
+
+  store             Store     @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  user              User?     @relation(fields: [userId], references: [id], onDelete: SetNull)
+  addresses         Address[]
+  carts             Cart[]
+  orders            Order[]
+
+  @@unique([storeId, email])
+  @@index([storeId])
+  @@map("customers")
+}
+
+model Address {
+  id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  storeId     String    @map("store_id") @db.Uuid
+  customerId  String    @map("customer_id") @db.Uuid
+  label       String?
+  line1       String
+  line2       String?
+  city        String
+  region      String
+  postalCode  String    @map("postal_code")
+  country     String    @default("US")
+  // geo_point stored as PostGIS point via raw migration
+  createdAt   DateTime  @default(now()) @map("created_at")
+
+  customer    Customer  @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@index([storeId, customerId])
+  @@map("addresses")
+}
+
+model Cart {
+  id          String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  storeId     String     @map("store_id") @db.Uuid
+  customerId  String?    @map("customer_id") @db.Uuid
+  sessionKey  String?    @map("session_key")
+  expiresAt   DateTime   @map("expires_at")
+  createdAt   DateTime   @default(now()) @map("created_at")
+  updatedAt   DateTime   @updatedAt @map("updated_at")
+
+  customer    Customer?  @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  items       CartItem[]
+
+  @@index([storeId, customerId])
+  @@index([storeId, sessionKey])
+  @@map("carts")
+}
+
+enum SubstitutionPref {
+  allow_swap
+  refund_only
+  contact_me
+}
+
+model CartItem {
+  id                String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  cartId            String           @map("cart_id") @db.Uuid
+  variantId         String           @map("variant_id") @db.Uuid
+  quantity          Int              @default(1)
+  substitutionPref  SubstitutionPref @default(allow_swap) @map("substitution_pref")
+  noteToShopper     String?          @map("note_to_shopper")
+  createdAt         DateTime         @default(now()) @map("created_at")
+
+  cart              Cart             @relation(fields: [cartId], references: [id], onDelete: Cascade)
+  variant           ProductVariant   @relation(fields: [variantId], references: [id])
+
+  @@unique([cartId, variantId])
+  @@map("cart_items")
+}
+
+// ---------------------------------------------------------------------------
+// ORDERS
+// ---------------------------------------------------------------------------
+
+enum FulfillmentType {
+  pickup
+  delivery
+  curbside
+}
+
+enum OrderStatus {
+  pending_payment
+  confirmed
+  picking
+  packed
+  ready
+  out_for_delivery
+  delivered
+  cancelled
+  refunded
+}
+
+model Order {
+  id                String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  storeId           String          @map("store_id") @db.Uuid
+  customerId        String          @map("customer_id") @db.Uuid
+  number            String
+  status            OrderStatus     @default(pending_payment)
+  fulfillmentType   FulfillmentType @map("fulfillment_type")
+  slotId            String?         @map("slot_id") @db.Uuid
+  subtotalCents     Int             @map("subtotal_cents")
+  taxCents          Int             @default(0) @map("tax_cents")
+  deliveryFeeCents  Int             @default(0) @map("delivery_fee_cents")
+  tipCents          Int             @default(0) @map("tip_cents")
+  totalCents        Int             @map("total_cents")
+  customerNote      String?         @map("customer_note")
+  internalNote      String?         @map("internal_note")
+  placedAt          DateTime?       @map("placed_at")
+  deliveredAt       DateTime?       @map("delivered_at")
+  createdAt         DateTime        @default(now()) @map("created_at")
+  updatedAt         DateTime        @updatedAt @map("updated_at")
+
+  store             Store           @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  customer          Customer        @relation(fields: [customerId], references: [id])
+  slot              DeliverySlot?   @relation(fields: [slotId], references: [id])
+  items             OrderItem[]
+  payments          Payment[]
+  deliveryAssignment DeliveryAssignment?
+
+  @@unique([storeId, number])
+  @@index([storeId, status])
+  @@index([storeId, createdAt])
+  @@map("orders")
+}
+
+model OrderItem {
+  id                       String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  orderId                  String          @map("order_id") @db.Uuid
+  variantId                String          @map("variant_id") @db.Uuid
+  quantity                 Int
+  pickedQuantity           Int?            @map("picked_quantity")
+  unitPriceCents           Int             @map("unit_price_cents")
+  substitutionVariantId    String?         @map("substitution_variant_id") @db.Uuid
+  productNameSnapshot      String          @map("product_name_snapshot")
+  notes                    String?
+
+  order                    Order           @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  variant                  ProductVariant  @relation("OrderItemVariant", fields: [variantId], references: [id])
+  substitutionVariant      ProductVariant? @relation("OrderItemSubVariant", fields: [substitutionVariantId], references: [id])
+
+  @@index([orderId])
+  @@map("order_items")
+}
+
+enum PaymentStatus {
+  pending
+  succeeded
+  failed
+  refunded
+  partial_refund
+}
+
+model Payment {
+  id                  String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  orderId             String        @map("order_id") @db.Uuid
+  provider            String        @default("stripe")
+  providerPaymentId   String?       @map("provider_payment_id")
+  amountCents         Int           @map("amount_cents")
+  refundedCents       Int           @default(0) @map("refunded_cents")
+  status              PaymentStatus @default(pending)
+  createdAt           DateTime      @default(now()) @map("created_at")
+
+  order               Order         @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@index([orderId])
+  @@map("payments")
+}
+
+// ---------------------------------------------------------------------------
+// DELIVERY & PICKUP MODULE
+// ---------------------------------------------------------------------------
+
+model DeliveryZone {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  storeId     String   @map("store_id") @db.Uuid
+  name        String
+  // polygon stored via raw PostGIS migration
+  feeCents    Int      @map("fee_cents")
+  minOrderCents Int    @default(0) @map("min_order_cents")
+  active      Boolean  @default(true)
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  store       Store    @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  @@index([storeId])
+  @@map("delivery_zones")
+}
+
+enum SlotType {
+  pickup
+  delivery
+  curbside
+}
+
+model DeliverySlot {
+  id        String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  storeId   String    @map("store_id") @db.Uuid
+  type      SlotType
+  startsAt  DateTime  @map("starts_at")
+  endsAt    DateTime  @map("ends_at")
+  capacity  Int       @default(10)
+  booked    Int       @default(0)
+  zoneId    String?   @map("zone_id") @db.Uuid
+
+  store     Store     @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  orders    Order[]
+
+  @@index([storeId, startsAt])
+  @@map("delivery_slots")
+}
+
+model Driver {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  storeId   String   @map("store_id") @db.Uuid
+  userId    String?  @map("user_id") @db.Uuid
+  name      String
+  phone     String?
+  vehicle   String?
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now()) @map("created_at")
+
+  store     Store    @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  user      User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  assignments DeliveryAssignment[]
+
+  @@index([storeId])
+  @@map("drivers")
+}
+
+enum DispatchProvider {
+  in_house
+  doordash_drive
+  uber_direct
+}
+
+enum AssignmentStatus {
+  pending
+  accepted
+  picked_up
+  in_transit
+  delivered
+  cancelled
+}
+
+model DeliveryAssignment {
+  id          String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  orderId     String           @unique @map("order_id") @db.Uuid
+  provider    DispatchProvider
+  driverId    String?          @map("driver_id") @db.Uuid
+  externalId  String?          @map("external_id")
+  status      AssignmentStatus @default(pending)
+  pickedUpAt  DateTime?        @map("picked_up_at")
+  deliveredAt DateTime?        @map("delivered_at")
+  trackingUrl String?          @map("tracking_url")
+  createdAt   DateTime         @default(now()) @map("created_at")
+
+  order       Order            @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  driver      Driver?          @relation(fields: [driverId], references: [id], onDelete: SetNull)
+
+  @@index([driverId])
+  @@map("delivery_assignments")
+}
+
+// ---------------------------------------------------------------------------
+// INVENTORY & POS SYNC MODULE
+// ---------------------------------------------------------------------------
+
+enum PosProvider {
+  square
+  clover
+  lightspeed
+  manual
+}
+
+model PosConnection {
+  id                   String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  storeId              String      @map("store_id") @db.Uuid
+  provider             PosProvider
+  credentialsEncrypted String      @map("credentials_encrypted")
+  lastSyncedAt         DateTime?   @map("last_synced_at")
+  lastSyncStatus       String?     @map("last_sync_status")
+  webhookSecret        String?     @map("webhook_secret")
+  active               Boolean     @default(true)
+  createdAt            DateTime    @default(now()) @map("created_at")
+
+  store                Store       @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  @@unique([storeId, provider])
+  @@map("pos_connections")
+}
+
+// ---------------------------------------------------------------------------
+// STOREFRONT CONTENT (CMS-lite)
+// ---------------------------------------------------------------------------
+
+model StorefrontBlock {
+  id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  storeId     String    @map("store_id") @db.Uuid
+  kind        String    // hero, category_tiles, featured_collection, editorial, banner
+  position    Int       @default(0)
+  contentJson Json      @map("content_json")
+  publishedAt DateTime? @map("published_at")
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+
+  store       Store     @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  @@index([storeId, position])
+  @@map("storefront_blocks")
+}
+
+// ---------------------------------------------------------------------------
+// AUDIT LOG
+// ---------------------------------------------------------------------------
+
+model AuditEvent {
+  id           String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  storeId      String?  @map("store_id") @db.Uuid
+  actorUserId  String?  @map("actor_user_id") @db.Uuid
+  action       String
+  entity       String
+  entityId     String?  @map("entity_id")
+  beforeJson   Json?    @map("before_json")
+  afterJson    Json?    @map("after_json")
+  ip           String?
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  store        Store?   @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  @@index([storeId, createdAt])
+  @@map("audit_log")
+}

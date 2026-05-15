@@ -1,0 +1,12 @@
+{
+  "name": "@groceryos/config",
+  "version": "0.0.1",
+  "private": true,
+  "main": "./index.js",
+  "files": [
+    "tsconfig.base.json",
+    "tsconfig.nextjs.json",
+    "tsconfig.node.json",
+    "tailwind.preset.js"
+  ]
+}
