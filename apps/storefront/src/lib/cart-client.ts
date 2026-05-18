@@ -6,6 +6,7 @@
 import type {
   CartDto,
   OrderDto,
+  OrderWithPaymentDto,
   PlacePickupOrderInput,
   DeliverySlotDto,
 } from '@groceryos/types';
@@ -78,7 +79,7 @@ export const deliveryApi = {
 
 export const ordersApi = {
   checkoutPickup(input: PlacePickupOrderInput) {
-    return call<OrderDto>('/orders/checkout-pickup', {
+    return call<OrderWithPaymentDto>('/orders/checkout-pickup', {
       method: 'POST',
       body: JSON.stringify(input),
     });

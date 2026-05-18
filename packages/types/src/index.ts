@@ -29,6 +29,11 @@ export interface StoreDto {
   currency: string;
   branding: StoreBrandingDto;
   enabledModules: string[];
+  /** Which payment methods this store will accept at checkout. */
+  paymentMethods: {
+    payAtPickup: boolean;
+    card: boolean;
+  };
 }
 
 export interface CategoryDto {
@@ -134,9 +139,12 @@ export interface DeliverySlotDto {
   available: boolean;
 }
 
+export type PaymentMethodDto = 'pay_at_pickup' | 'card';
+
 export interface PlacePickupOrderInput {
   sessionKey: string;
   slotId: string;
+  paymentMethod: PaymentMethodDto;
   customer: {
     email: string;
     firstName: string;
@@ -160,6 +168,7 @@ export interface OrderDto {
   number: string;
   status: OrderStatusDto;
   fulfillmentType: FulfillmentTypeDto;
+  paymentMethod: PaymentMethodDto;
   slot: { id: string; startsAt: string; endsAt: string } | null;
   customer: {
     id: string;
@@ -238,6 +247,129 @@ export interface DashboardMetricsDto {
     quantityOnHand: number;
     lowStockThreshold: number;
   }>;
+}
+
+// --- Payments / Stripe Connect ---------------------------------------------
+
+/**
+ * Single-mode summary of a store's checkout. The richer truth is
+ * `StoreDto.paymentMethods` (which can have both on at once); this field
+ * is just convenient for header pills and "are we live?" badges.
+ */
+export type PaymentModeDto = 'pay_at_pickup' | 'stripe';
+
+export interface StripeStatusDto {
+  connected: boolean;
+  accountId: string | null;
+  chargesEnabled: boolean;
+  payoutsEnabled: boolean;
+  detailsSubmitted: boolean;
+  requirementsDue: string[];
+  paymentMode: PaymentModeDto;
+}
+
+export interface StripeOnboardingLinkDto {
+  url: string;
+  expiresAt: string;
+}
+
+/**
+ * Returned from checkoutPickup. If the store accepts cards, `payment` is set
+ * and the storefront must complete it via Stripe Elements. Otherwise the
+ * order is already in `confirmed` state and the storefront jumps straight
+ * to the confirmation page.
+ */
+export interface OrderWithPaymentDto {
+  order: OrderDto;
+  payment: {
+    clientSecret: string;
+    publishableKey: string;
+    stripeAccountId: string;
+  } | null;
+}
+
+// --- Admin: product CRUD ---------------------------------------------------
+
+export type UnitOfMeasureDto = 'each' | 'lb' | 'oz' | 'kg' | 'g' | 'pack';
+
+export interface CreateProductInput {
+  name: string;
+  slug?: string;        // auto-generated from name if omitted
+  sku: string;
+  description?: string;
+  brand?: string;
+  categoryId?: string | null;
+  unitOfMeasure: UnitOfMeasureDto;
+  imageUrls?: string[];
+  tags?: string[];
+  allergens?: string[];
+  priceCents: number;
+  compareAtPriceCents?: number | null;
+  initialStock?: number;          // seeds the default inventory level
+  lowStockThreshold?: number;
+}
+
+export interface UpdateProductInput {
+  name?: string;
+  slug?: string;
+  sku?: string;
+  description?: string | null;
+  brand?: string | null;
+  categoryId?: string | null;
+  unitOfMeasure?: UnitOfMeasureDto;
+  imageUrls?: string[];
+  tags?: string[];
+  allergens?: string[];
+  priceCents?: number;
+  compareAtPriceCents?: number | null;
+  status?: 'draft' | 'active' | 'archived';
+  lowStockThreshold?: number;
+}
+
+export interface AdminProductDto {
+  id: string;
+  slug: string;
+  sku: string;
+  name: string;
+  description: string | null;
+  brand: string | null;
+  categoryId: string | null;
+  unitOfMeasure: UnitOfMeasureDto;
+  imageUrls: string[];
+  tags: string[];
+  allergens: string[];
+  status: 'draft' | 'active' | 'archived';
+  defaultVariant: {
+    id: string;
+    sku: string;
+    priceCents: number;
+    compareAtPriceCents: number | null;
+  } | null;
+  inventory: {
+    quantityOnHand: number;
+    quantityReserved: number;
+    lowStockThreshold: number;
+  } | null;
+}
+
+// --- Media (S3 presigned upload) -------------------------------------------
+
+export interface MediaPresignInput {
+  filename: string;
+  contentType: string;
+  /** Optional namespace under which to store the object, e.g. "products". */
+  kind?: 'products' | 'categories' | 'storefront';
+}
+
+export interface MediaPresignDto {
+  /** URL the client PUTs the file body to. Includes a short-lived signature. */
+  uploadUrl: string;
+  /** The S3 object key (path inside the bucket). */
+  key: string;
+  /** Public URL once the upload completes — store this in product.imageUrls. */
+  publicUrl: string;
+  /** Seconds the uploadUrl remains valid. */
+  expiresIn: number;
 }
 
 // --- Auth ------------------------------------------------------------------

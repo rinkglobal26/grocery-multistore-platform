@@ -352,6 +352,11 @@ enum FulfillmentType {
   curbside
 }
 
+enum PaymentMethod {
+  pay_at_pickup
+  card
+}
+
 enum OrderStatus {
   pending_payment
   confirmed
@@ -371,6 +376,7 @@ model Order {
   number            String
   status            OrderStatus     @default(pending_payment)
   fulfillmentType   FulfillmentType @map("fulfillment_type")
+  paymentMethod     PaymentMethod   @default(pay_at_pickup) @map("payment_method")
   slotId            String?         @map("slot_id") @db.Uuid
   subtotalCents     Int             @map("subtotal_cents")
   taxCents          Int             @default(0) @map("tax_cents")

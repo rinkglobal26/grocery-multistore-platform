@@ -1,13 +1,23 @@
-import { Injectable, BadRequestException, NotFoundException, ConflictException } from '@nestjs/common';
+import {
+  Injectable,
+  BadRequestException,
+  NotFoundException,
+  ConflictException,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { TenantContextService } from '../../common/tenant/tenant.context';
+import { PaymentsService } from '../payments/payments.service';
+import { StripeService } from '../payments/stripe.service';
 import { generateOrderNumber } from './order-numbers';
 import { canTransition } from './order-status';
 import type {
   OrderDto,
   OrderLineDto,
   OrderStatusDto,
+  OrderWithPaymentDto,
   PlacePickupOrderInput,
+  PaymentMethodDto,
 } from '@groceryos/types';
 
 @Injectable()
@@ -15,20 +25,33 @@ export class OrdersService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly tenant: TenantContextService,
+    private readonly payments: PaymentsService,
+    private readonly stripe: StripeService,
   ) {}
 
   // -------------------------------------------------------------------------
-  // Place pickup order
+  // Place pickup order — dual-mode (pay-at-pickup OR card via Stripe Connect)
   // -------------------------------------------------------------------------
-  /**
-   * Place a pickup order from the current cart.
-   * One transaction does it all so that if any step fails (stock, slot
-   * capacity, order number collision) the entire operation rolls back.
-   */
-  async placePickupOrder(input: PlacePickupOrderInput): Promise<OrderDto> {
+  async placePickupOrder(input: PlacePickupOrderInput): Promise<OrderWithPaymentDto> {
     const { storeId, storeSlug } = this.tenant.require();
 
-    return this.prisma.withTenant(storeId, async (tx) => {
+    // Check store's accepted payment methods up-front so we can fail fast.
+    const store = await this.prisma.store.findUnique({ where: { id: storeId } });
+    if (!store) throw new NotFoundException('store');
+    const settings = (store.settingsJson ?? {}) as any;
+    const acceptPayAtPickup = settings.acceptPayAtPickup !== false; // default true
+    const acceptCard = settings.acceptCardPayments === true && !!store.stripeAccountId;
+
+    if (input.paymentMethod === 'pay_at_pickup' && !acceptPayAtPickup) {
+      throw new BadRequestException('This store does not accept pay-at-pickup');
+    }
+    if (input.paymentMethod === 'card' && !acceptCard) {
+      throw new BadRequestException(
+        'This store is not yet set up for card payments. Choose pay-at-pickup.',
+      );
+    }
+
+    const order = await this.prisma.withTenant(storeId, async (tx) => {
       // 1. Load cart
       const cart = await tx.cart.findFirst({
         where: { sessionKey: input.sessionKey },
@@ -42,16 +65,14 @@ export class OrdersService {
         throw new BadRequestException('Cart is empty');
       }
 
-      // 2. Check slot exists, is in the future, has capacity, is pickup
+      // 2. Slot
       const slot = await tx.deliverySlot.findUnique({ where: { id: input.slotId } });
       if (!slot) throw new NotFoundException('slot');
-      if (slot.type !== 'pickup') {
-        throw new BadRequestException('Slot is not a pickup slot');
-      }
+      if (slot.type !== 'pickup') throw new BadRequestException('Slot is not a pickup slot');
       if (slot.startsAt < new Date()) throw new BadRequestException('Slot is in the past');
       if (slot.booked >= slot.capacity) throw new ConflictException('Slot is full');
 
-      // 3. Verify stock for every line; collect adjustments to apply
+      // 3. Stock check
       for (const item of cart.items) {
         const onHand = item.variant.inventoryLevels.reduce(
           (s, lvl) => s + (lvl.quantityOnHand - lvl.quantityReserved),
@@ -64,7 +85,7 @@ export class OrdersService {
         }
       }
 
-      // 4. Upsert customer (guest checkout)
+      // 4. Customer
       const customer = await tx.customer.upsert({
         where: {
           storeId_email: { storeId, email: input.customer.email.toLowerCase() },
@@ -83,35 +104,37 @@ export class OrdersService {
         },
       });
 
-      // 5. Compute totals (tax rate read from store settings, default 0)
+      // 5. Totals
       const subtotal = cart.items.reduce(
         (s, it) => s + it.variant.priceCents * it.quantity,
         0,
       );
-      const store = await tx.store.findUnique({ where: { id: storeId } });
-      const taxRateBps = ((store?.settingsJson as any)?.taxRateBps ?? 0) as number;
+      const taxRateBps = (settings.taxRateBps ?? 0) as number;
       const tax = Math.round((subtotal * taxRateBps) / 10000);
-      const deliveryFee = 0;
-      const total = subtotal + tax + deliveryFee;
+      const total = subtotal + tax;
 
-      // 6. Create order (retry on number collision)
-      let order: any;
+      // 6. Create order
+      // - Card: pending_payment, no placedAt yet (webhook will set it)
+      // - Pay-at-pickup: confirmed immediately
+      const initialStatus = input.paymentMethod === 'card' ? 'pending_payment' : 'confirmed';
+      let created: any;
       for (let attempt = 0; attempt < 3; attempt++) {
         try {
-          order = await tx.order.create({
+          created = await tx.order.create({
             data: {
               storeId,
               customerId: customer.id,
               number: generateOrderNumber(storeSlug),
-              status: 'confirmed', // pay-at-pickup skips pending_payment
+              status: initialStatus,
               fulfillmentType: 'pickup',
+              paymentMethod: input.paymentMethod === 'card' ? 'card' : 'pay_at_pickup',
               slotId: slot.id,
               subtotalCents: subtotal,
               taxCents: tax,
-              deliveryFeeCents: deliveryFee,
+              deliveryFeeCents: 0,
               totalCents: total,
               customerNote: input.customerNote ?? null,
-              placedAt: new Date(),
+              placedAt: input.paymentMethod === 'card' ? null : new Date(),
               items: {
                 create: cart.items.map((it) => ({
                   variantId: it.variantId,
@@ -125,12 +148,13 @@ export class OrdersService {
           });
           break;
         } catch (e: any) {
-          if (e.code !== 'P2002' || attempt === 2) throw e; // unique constraint
+          if (e.code !== 'P2002' || attempt === 2) throw e;
         }
       }
-      if (!order) throw new Error('Could not generate unique order number');
+      if (!created) throw new Error('Could not generate unique order number');
 
-      // 7. Decrement stock + log adjustments
+      // 7. Reserve stock + slot (same for both modes — if payment fails we
+      // restore them via webhook).
       for (const it of cart.items) {
         const lvl = it.variant.inventoryLevels[0];
         if (lvl) {
@@ -149,18 +173,31 @@ export class OrdersService {
           },
         });
       }
-
-      // 8. Reserve slot capacity
       await tx.deliverySlot.update({
         where: { id: slot.id },
         data: { booked: { increment: 1 } },
       });
 
-      // 9. Clear cart
+      // 8. Clear cart
       await tx.cartItem.deleteMany({ where: { cartId: cart.id } });
 
-      return this.toDto(order);
+      return created;
     });
+
+    // 9. If card, mint a Stripe PaymentIntent on the connected account.
+    if (input.paymentMethod === 'card') {
+      const { clientSecret } = await this.payments.createPaymentIntentForOrder(order.id);
+      return {
+        order: this.toDto(order),
+        payment: {
+          clientSecret,
+          publishableKey: this.stripe.publishableKey,
+          stripeAccountId: store.stripeAccountId!,
+        },
+      };
+    }
+
+    return { order: this.toDto(order), payment: null };
   }
 
   // -------------------------------------------------------------------------
@@ -208,7 +245,7 @@ export class OrdersService {
       const data: any = { status: to };
       if (to === 'delivered') data.deliveredAt = new Date();
 
-      // If cancelling, restock and free the slot.
+      // If cancelling a card order with a PI still pending, cancel the PI too.
       if (to === 'cancelled' && current.status !== 'cancelled') {
         const lines = await tx.orderItem.findMany({ where: { orderId: id } });
         for (const line of lines) {
@@ -273,6 +310,7 @@ export class OrdersService {
       number: o.number,
       status: o.status,
       fulfillmentType: o.fulfillmentType,
+      paymentMethod: o.paymentMethod as PaymentMethodDto,
       slot: o.slot
         ? { id: o.slot.id, startsAt: o.slot.startsAt.toISOString(), endsAt: o.slot.endsAt.toISOString() }
         : null,

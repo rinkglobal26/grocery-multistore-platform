@@ -6,15 +6,32 @@ import fastifyCors from '@fastify/cors';
 import { AppModule } from './app.module';
 
 async function bootstrap() {
-  const app = await NestFactory.create<NestFastifyApplication>(
-    AppModule,
-    new FastifyAdapter({ logger: process.env.NODE_ENV !== 'production' }),
+  const adapter = new FastifyAdapter({ logger: process.env.NODE_ENV !== 'production' });
+
+  // Capture the raw JSON body on every request and stash it on req.rawBody.
+  // The Stripe webhook needs the unparsed bytes for signature verification.
+  // For other routes the JSON-parsed body is still available the usual way.
+  const fastify = adapter.getInstance();
+  fastify.removeContentTypeParser('application/json');
+  fastify.addContentTypeParser(
+    'application/json',
+    { parseAs: 'buffer' },
+    (req, body, done) => {
+      (req as any).rawBody = body as Buffer;
+      try {
+        const parsed = (body as Buffer).length ? JSON.parse((body as Buffer).toString()) : {};
+        done(null, parsed);
+      } catch (err) {
+        done(err as Error, undefined);
+      }
+    },
   );
+
+  const app = await NestFactory.create<NestFastifyApplication>(AppModule, adapter);
 
   await app.register(fastifyCookie);
   await app.register(fastifyCors, {
     origin: (origin, cb) => {
-      // Allow any *.localhost in dev, configured allowlist in prod.
       if (!origin) return cb(null, true);
       const allow =
         /^https?:\/\/([a-z0-9-]+\.)*localhost(:\d+)?$/.test(origin) ||
