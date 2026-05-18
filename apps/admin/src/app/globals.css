@@ -1,0 +1,19 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --color-primary: 17 24 39;          /* slate-900 */
+  --color-primary-fg: 255 255 255;
+  --color-accent: 16 185 129;         /* emerald-500 */
+  --color-accent-fg: 255 255 255;
+  --color-surface: 255 255 255;
+  --color-surface-fg: 17 24 39;
+  --color-surface-muted: 243 244 246;
+  --color-border: 229 231 235;
+  --font-display: 'Inter', system-ui;
+  --font-sans: 'Inter', system-ui;
+  --radius-brand: 0.5rem;
+}
+
+html, body { background: rgb(var(--color-surface)); color: rgb(var(--color-surface-fg)); }

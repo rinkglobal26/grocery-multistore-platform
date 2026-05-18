@@ -1,0 +1,20 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Defaults — overridden per-tenant by inline style on <html> from layout.tsx */
+:root {
+  --color-primary: 32 32 32;
+  --color-primary-fg: 255 255 255;
+  --color-accent: 212 134 56;
+  --color-accent-fg: 255 255 255;
+  --color-surface: 255 255 255;
+  --color-surface-fg: 32 32 32;
+  --color-surface-muted: 245 245 245;
+  --color-border: 220 220 220;
+  --font-display: system-ui;
+  --font-sans: system-ui;
+  --radius-brand: 0.5rem;
+}
+
+html, body { background: rgb(var(--color-surface)); color: rgb(var(--color-surface-fg)); }

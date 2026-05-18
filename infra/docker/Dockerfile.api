@@ -1,0 +1,31 @@
+# Production build for the GroceryOS API.
+# Multi-stage: install deps with pnpm, compile, then copy into a slim runtime.
+
+FROM node:20-alpine AS deps
+RUN corepack enable
+WORKDIR /repo
+COPY pnpm-workspace.yaml package.json pnpm-lock.yaml* ./
+COPY apps/api/package.json apps/api/
+COPY packages/db/package.json packages/db/
+COPY packages/types/package.json packages/types/
+COPY packages/modules/package.json packages/modules/
+COPY packages/pos-adapters/package.json packages/pos-adapters/
+COPY packages/config/package.json packages/config/
+RUN pnpm install --frozen-lockfile
+
+FROM node:20-alpine AS build
+RUN corepack enable
+WORKDIR /repo
+COPY --from=deps /repo /repo
+COPY . .
+RUN pnpm --filter @groceryos/db prisma:generate
+RUN pnpm --filter @groceryos/api build
+
+FROM node:20-alpine AS run
+ENV NODE_ENV=production
+WORKDIR /app
+COPY --from=build /repo/apps/api/dist ./dist
+COPY --from=build /repo/apps/api/package.json ./
+COPY --from=build /repo/node_modules ./node_modules
+EXPOSE 4000
+CMD ["node", "dist/main.js"]

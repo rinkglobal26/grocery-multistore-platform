@@ -1,0 +1,30 @@
+{
+  "name": "groceryos",
+  "version": "0.1.0",
+  "private": true,
+  "description": "GroceryOS — multi-tenant SaaS grocery commerce platform.",
+  "packageManager": "pnpm@9.0.0",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev": "turbo run dev --parallel",
+    "build": "turbo run build",
+    "lint": "turbo run lint",
+    "typecheck": "turbo run typecheck",
+    "test": "turbo run test",
+    "db:generate": "pnpm --filter @groceryos/db prisma:generate",
+    "db:migrate": "pnpm --filter @groceryos/db prisma:migrate",
+    "db:seed": "pnpm --filter @groceryos/db seed",
+    "db:reset": "pnpm --filter @groceryos/db prisma:reset",
+    "docker:up": "docker compose -f infra/compose/docker-compose.yml up -d",
+    "docker:down": "docker compose -f infra/compose/docker-compose.yml down",
+    "docker:logs": "docker compose -f infra/compose/docker-compose.yml logs -f"
+  },
+  "devDependencies": {
+    "turbo": "^2.0.0",
+    "typescript": "^5.4.5",
+    "prettier": "^3.2.5",
+    "eslint": "^8.57.0"
+  }
+}

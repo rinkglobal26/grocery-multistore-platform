@@ -1,0 +1,14 @@
+{
+  "name": "@groceryos/types",
+  "version": "0.0.1",
+  "private": true,
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@groceryos/config": "workspace:*",
+    "typescript": "^5.4.5"
+  }
+}
