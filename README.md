@@ -98,6 +98,7 @@ Then open:
 - **Admin dashboard**: revenue today, orders today, open orders count, low-stock count, recent orders, top products last 7 days, low-stock alerts
 - **Stripe Connect (Express) onboarding** with per-store connected accounts, direct charges, 2% application fee, signed webhooks
 - **Dual-mode checkout**: customers pick *Pay online with card* (Stripe Elements, no off-site redirect) or *Pay at pickup* — store admin toggles which methods are offered
+- **Catalog import service**: public intake at `/onboard` where a prospective store owner drops their existing Excel / CSV / PDF / photo catalog. The platform team parses Excel & CSV automatically, cleans rows in a spreadsheet-style review UI, then commits the cleaned data into a real store (with products, variants, inventory levels, and categories) in one transaction
 - Module gate (`@RequiresModule('...')`) returning 404 when off
 - `@StaffOnly()` guard requiring a valid JWT on admin write endpoints (catalog mutations, media presign, Stripe Connect)
 
@@ -116,6 +117,61 @@ After `pnpm dev` is running and the seed is loaded:
 9. **Edit or archive** any product from the catalog list. Archiving hides the product from the storefront while keeping past orders intact (variants are referenced by order lines, so they can't be hard-deleted).
 
 That's the full vertical slice: catalog → cart → order → fulfillment → inventory management → dashboard → catalog CRUD with image upload, all enforced by tenant-scoped RLS.
+
+## Onboarding a real store via the catalog import service
+
+Small grocers rarely have clean product data anywhere — the data is in
+spreadsheets, distributor invoices, paper price lists, or just in someone's
+head. The import service turns "send us whatever you've got" into a real
+storefront in a couple of hours.
+
+End-to-end flow:
+
+1. **Owner submits.** The store owner visits `admin.localhost:3001/onboard`
+   (or in production, `admin.groceryos.app/onboard`). It's a public page —
+   no signup required. They enter their store name + contact info, drag in
+   one or more files (Excel, CSV, PDF, or photos), and hit *Send it over*.
+   Files upload directly to S3/R2 via presigned PUTs.
+
+2. **Platform team triages.** A `submission` row lands at
+   `/platform/imports`. We see all incoming submissions in a queue with
+   status badges (`new`, `cleaning`, `imported`, etc.).
+
+3. **Parse the spreadsheet files.** On the submission detail page, click
+   *Parse files*. The API reads each Excel/CSV from S3, runs a header
+   matcher (e.g. "Product Name", "Item", "Title" all map to `name`;
+   "Price", "Sell Price", "Retail" all map to `priceCents`), normalizes
+   units of measure (`lbs` → `lb`, `each`/`ea`/`ct` → `each`), and
+   creates one `staging_row` per data row with both the original cell
+   map and the canonical mapping. PDFs and images are stored but flagged
+   for manual transcription for now.
+
+4. **Clean.** The review UI shows every row in a spreadsheet-style table.
+   Click any cell to edit: name, brand, category (auto-creates the
+   category in the destination store if it doesn't exist), unit of measure,
+   price, initial stock. Rows that fail validation (missing name or price)
+   are highlighted red with an error message. Use the *Skip* button for
+   anything you don't want to import.
+
+5. **Mark ready & commit.** Click *Validate & mark ready* to flip all
+   passing rows to `ready` status. Pick or create a target store slug,
+   then click *Commit N rows*. The API runs everything inside a single
+   RLS-scoped transaction: creates the store (if new), upserts categories,
+   creates products + default variants + inventory rows + initial-stock
+   adjustments. Failed rows stay in `error` state for a retry; successful
+   rows are linked to the products they became.
+
+6. **Hand off.** The new store is live at `<slug>.groceryos.app`. The
+   owner can sign in to the admin (you've already created them as an
+   owner-role membership) and start adding photos via the existing
+   catalog CRUD, hook up Stripe Connect, draw delivery zones, etc.
+
+The parser tolerates messy real-world data: dollar signs in price columns,
+mixed thousand-separator conventions (`1,250.50` and `1.250,50` both work),
+extra whitespace, missing columns, multi-sheet workbooks (uses the first
+sheet, notes the count of others). What it can't auto-detect, the reviewer
+fixes inline — most submissions become a clean catalog in 10–20 minutes of
+human cleanup, vs. asking the owner to manually re-key every product.
 
 ## Wiring up Stripe locally
 

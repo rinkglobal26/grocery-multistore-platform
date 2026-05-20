@@ -27,7 +27,9 @@ async function bootstrap() {
     },
   );
 
-  const app = await NestFactory.create<NestFastifyApplication>(AppModule, adapter);
+  const app = await NestFactory.create<NestFastifyApplication>(AppModule, adapter, {
+    bodyParser: false,
+  });
 
   await app.register(fastifyCookie);
   await app.register(fastifyCors, {

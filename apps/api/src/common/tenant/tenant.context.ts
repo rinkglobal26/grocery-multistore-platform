@@ -13,14 +13,14 @@ export interface TenantContext {
  */
 @Injectable()
 export class TenantContextService {
-  private readonly als = new AsyncLocalStorage<TenantContext>();
+  private static readonly als = new AsyncLocalStorage<TenantContext>();
 
   run<T>(ctx: TenantContext, fn: () => T): T {
-    return this.als.run(ctx, fn);
+    return TenantContextService.als.run(ctx, fn);
   }
 
   current(): TenantContext | undefined {
-    return this.als.getStore();
+    return TenantContextService.als.getStore();
   }
 
   require(): TenantContext {

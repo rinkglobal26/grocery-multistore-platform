@@ -372,6 +372,127 @@ export interface MediaPresignDto {
   expiresIn: number;
 }
 
+// --- Catalog import service ------------------------------------------------
+
+export type ImportSubmissionStatusDto =
+  | 'new'
+  | 'in_review'
+  | 'cleaning'
+  | 'ready_to_import'
+  | 'imported'
+  | 'rejected'
+  | 'archived';
+
+export type ImportFileKindDto = 'xlsx' | 'csv' | 'pdf' | 'image' | 'other';
+
+export type ImportRowStatusDto =
+  | 'raw'
+  | 'mapped'
+  | 'edited'
+  | 'ready'
+  | 'skipped'
+  | 'imported'
+  | 'error';
+
+export interface ImportFileDto {
+  id: string;
+  kind: ImportFileKindDto;
+  filename: string;
+  sizeBytes: number;
+  publicUrl: string;
+  parsedRowCount: number;
+  parserNote: string | null;
+}
+
+export interface ImportSubmissionDto {
+  id: string;
+  storeName: string;
+  contactName: string;
+  contactEmail: string;
+  contactPhone: string | null;
+  notes: string | null;
+  status: ImportSubmissionStatusDto;
+  targetStoreId: string | null;
+  targetStoreSlug: string | null;
+  reviewedByUserId: string | null;
+  importedAt: string | null;
+  createdAt: string;
+  files: ImportFileDto[];
+  rowCounts: {
+    total: number;
+    ready: number;
+    error: number;
+    imported: number;
+  };
+}
+
+export interface MappedProductRow {
+  name: string;
+  sku?: string;
+  brand?: string;
+  description?: string;
+  /** Category slug — the commit step resolves to an id within the target store. */
+  categorySlug?: string;
+  unitOfMeasure: UnitOfMeasureDto;
+  priceCents: number;
+  compareAtPriceCents?: number | null;
+  initialStock?: number;
+  lowStockThreshold?: number;
+  tags?: string[];
+  allergens?: string[];
+}
+
+export interface ImportStagingRowDto {
+  id: string;
+  fileId: string;
+  rowIndex: number;
+  originalJson: Record<string, unknown>;
+  mappedJson: Partial<MappedProductRow>;
+  status: ImportRowStatusDto;
+  errorMessage: string | null;
+  importedProductId: string | null;
+}
+
+export interface CreateImportSubmissionInput {
+  storeName: string;
+  contactName: string;
+  contactEmail: string;
+  contactPhone?: string;
+  notes?: string;
+  files: Array<{
+    filename: string;
+    contentType: string;
+    sizeBytes: number;
+  }>;
+}
+
+export interface CreateImportSubmissionDto {
+  submission: ImportSubmissionDto;
+  uploads: Array<{
+    fileId: string;
+    filename: string;
+    uploadUrl: string;
+    publicUrl: string;
+    expiresIn: number;
+  }>;
+}
+
+export interface CommitImportInput {
+  /** If targetStoreId is null, the API creates a new store under storeName/slug. */
+  targetStoreId: string | null;
+  /** When creating a new store, this slug is used. */
+  newStoreSlug?: string;
+  /** Only rows with status='ready' are committed regardless. */
+}
+
+export interface CommitImportDto {
+  storeId: string;
+  storeSlug: string;
+  productsCreated: number;
+  rowsSkipped: number;
+  rowsErrored: number;
+}
+
 // --- Auth ------------------------------------------------------------------
 
 export interface AuthSessionDto {

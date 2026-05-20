@@ -2,6 +2,7 @@ import { Injectable, OnModuleInit, Logger } from '@nestjs/common';
 import {
   S3Client,
   PutObjectCommand,
+  GetObjectCommand,
   CreateBucketCommand,
   PutBucketPolicyCommand,
   HeadBucketCommand,
@@ -95,6 +96,43 @@ export class MediaService implements OnModuleInit {
       publicUrl: `${this.publicBase}/${key}`,
       expiresIn: PRESIGN_TTL_SEC,
     };
+  }
+
+  /**
+   * Anonymous presign for the public catalog-import intake. We can't scope by
+   * tenant (the submitter doesn't have one yet), so we put them under a
+   * special prefix and require the caller to supply a submission id.
+   */
+  async presignForImport(input: {
+    submissionId: string;
+    filename: string;
+    contentType: string;
+  }): Promise<MediaPresignDto> {
+    const ext = this.guessExtension(input.filename, input.contentType);
+    const key = `imports/${input.submissionId}/${randomUUID()}${ext}`;
+    const cmd = new PutObjectCommand({
+      Bucket: this.bucket,
+      Key: key,
+      ContentType: input.contentType,
+    });
+    const uploadUrl = await getSignedUrl(this.client, cmd, { expiresIn: PRESIGN_TTL_SEC });
+    return {
+      uploadUrl,
+      key,
+      publicUrl: `${this.publicBase}/${key}`,
+      expiresIn: PRESIGN_TTL_SEC,
+    };
+  }
+
+  /** Read an uploaded object back as a Buffer (used by the import parser). */
+  async getObject(key: string): Promise<Buffer> {
+    const res = await this.client.send(new GetObjectCommand({ Bucket: this.bucket, Key: key }));
+    if (!res.Body) throw new Error(`Object ${key} has no body`);
+    // @ts-expect-error - SDK v3 returns a Readable on Node
+    const chunks: Buffer[] = [];
+    // @ts-expect-error - .Body is AsyncIterable<Uint8Array> on Node
+    for await (const chunk of res.Body) chunks.push(Buffer.from(chunk));
+    return Buffer.concat(chunks);
   }
 
   private guessExtension(filename: string, contentType: string): string {

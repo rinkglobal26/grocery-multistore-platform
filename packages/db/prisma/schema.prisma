@@ -590,6 +590,117 @@ model StorefrontBlock {
 }
 
 // ---------------------------------------------------------------------------
+// CATALOG IMPORT SERVICE (platform-level — NOT tenant-scoped)
+//
+// Lets store owners send their existing catalog (spreadsheet, CSV, PDF, photos)
+// and the GroceryOS team cleans, organizes, and bulk-imports it as products.
+// Submissions live outside the tenant scope until they're committed; the
+// commit step writes products / variants / inventory into a real store.
+// ---------------------------------------------------------------------------
+
+enum ImportSubmissionStatus {
+  new
+  in_review
+  cleaning
+  ready_to_import
+  imported
+  rejected
+  archived
+}
+
+enum ImportFileKind {
+  xlsx
+  csv
+  pdf
+  image
+  other
+}
+
+enum ImportRowStatus {
+  raw       // straight from the file, no mapping applied
+  mapped    // columns mapped to product fields
+  edited    // a reviewer has touched it
+  ready     // passes validation, will be imported on commit
+  skipped   // reviewer chose not to import this row
+  imported  // committed to a real product
+  error     // validation failed (price missing, etc.)
+}
+
+model ImportSubmission {
+  id                String                  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  storeName         String                  @map("store_name")
+  contactName       String                  @map("contact_name")
+  contactEmail      String                  @map("contact_email")
+  contactPhone      String?                 @map("contact_phone")
+  notes             String?
+  status            ImportSubmissionStatus  @default(new)
+  /// If the submission has been linked to a real store (existing or new), the id is here.
+  targetStoreId     String?                 @map("target_store_id") @db.Uuid
+  /// Platform user (us) who claimed and is cleaning this submission.
+  reviewedByUserId  String?                 @map("reviewed_by_user_id") @db.Uuid
+  importedAt        DateTime?               @map("imported_at")
+  /// Source IP captured at submission time for spam/abuse triage.
+  submittedIp       String?                 @map("submitted_ip")
+  createdAt         DateTime                @default(now()) @map("created_at")
+  updatedAt         DateTime                @updatedAt @map("updated_at")
+
+  files             ImportFile[]
+  rows              ImportStagingRow[]
+
+  @@index([status, createdAt])
+  @@index([contactEmail])
+  @@map("import_submissions")
+}
+
+model ImportFile {
+  id              String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  submissionId    String           @map("submission_id") @db.Uuid
+  kind            ImportFileKind
+  filename        String
+  sizeBytes       Int              @map("size_bytes")
+  s3Key           String           @map("s3_key")
+  publicUrl       String           @map("public_url")
+  /// Number of data rows we extracted from this file (Excel/CSV only).
+  parsedRowCount  Int              @default(0) @map("parsed_row_count")
+  /// Any parser warnings or error message.
+  parserNote      String?          @map("parser_note")
+  createdAt       DateTime         @default(now()) @map("created_at")
+
+  submission      ImportSubmission @relation(fields: [submissionId], references: [id], onDelete: Cascade)
+  rows            ImportStagingRow[]
+
+  @@index([submissionId])
+  @@map("import_files")
+}
+
+model ImportStagingRow {
+  id             String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  submissionId   String            @map("submission_id") @db.Uuid
+  fileId         String            @map("file_id") @db.Uuid
+  /// Row number within the source sheet (1-based, skipping header row).
+  rowIndex       Int               @map("row_index")
+  /// The raw header→cell map from the source file, preserved for audit.
+  originalJson   Json              @map("original_json")
+  /// After column mapping + cleanup, the canonical product fields.
+  /// Shape: { name, sku?, brand?, description?, category?, unitOfMeasure,
+  ///          priceCents, compareAtPriceCents?, initialStock?, tags?[], allergens?[] }
+  mappedJson     Json              @default("{}") @map("mapped_json")
+  status         ImportRowStatus   @default(raw)
+  errorMessage   String?           @map("error_message")
+  /// After commit, the product id created from this row.
+  importedProductId String?        @map("imported_product_id") @db.Uuid
+  createdAt      DateTime          @default(now()) @map("created_at")
+  updatedAt      DateTime          @updatedAt @map("updated_at")
+
+  submission     ImportSubmission  @relation(fields: [submissionId], references: [id], onDelete: Cascade)
+  file           ImportFile        @relation(fields: [fileId], references: [id], onDelete: Cascade)
+
+  @@index([submissionId, status])
+  @@index([fileId, rowIndex])
+  @@map("import_staging_rows")
+}
+
+// ---------------------------------------------------------------------------
 // AUDIT LOG
 // ---------------------------------------------------------------------------
 

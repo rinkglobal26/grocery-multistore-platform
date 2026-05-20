@@ -22,6 +22,10 @@ export function AdminShell({ children }: { children: ReactNode }) {
           Setup
         </div>
         <NavLink href="/settings">Settings</NavLink>
+        <div className="mt-6 mb-1 px-2 text-xs uppercase tracking-wider text-surface-fg/50">
+          Platform
+        </div>
+        <NavLink href="/platform/imports">Catalog imports</NavLink>
       </aside>
       <main className="p-6">{children}</main>
     </div>

@@ -1,16 +1,13 @@
 import type { ProductCardDto } from '@groceryos/types';
 import { Badge } from './badge';
 import { PriceTag } from './price-tag';
-import { Button } from './button';
 
 export function ProductCard({
   product,
   href,
-  onAdd,
 }: {
   product: ProductCardDto;
   href: string;
-  onAdd?: (id: string) => void;
 }) {
   const onSale = product.compareAtPrice && product.compareAtPrice.cents > product.price.cents;
 
@@ -46,14 +43,18 @@ export function ProductCard({
             compareAt={product.compareAtPrice}
             unitOfMeasure={product.unitOfMeasure}
           />
-          <Button
-            size="sm"
-            variant={product.inStock ? 'primary' : 'outline'}
-            disabled={!product.inStock}
-            onClick={() => onAdd?.(product.id)}
+          <a
+            href={href}
+            aria-disabled={!product.inStock}
+            className={
+              'inline-flex items-center justify-center rounded-brand px-3 py-1.5 text-sm font-medium transition ' +
+              (product.inStock
+                ? 'bg-primary text-primary-fg hover:opacity-90'
+                : 'border border-border bg-transparent text-surface-fg/50 pointer-events-none')
+            }
           >
-            {product.inStock ? 'Add' : 'Out'}
-          </Button>
+            {product.inStock ? 'View' : 'Out'}
+          </a>
         </div>
       </div>
     </article>
